@@ -1,0 +1,149 @@
+# AISDLC PR pipeline: tests -> Claude review against the PR's spec -> auto-merge if the rules below pass.
+# Portable: copy this file into any repo (scripts/install_into.py does it) and edit the env block.
+
+name: PR pipeline
+
+on:
+  pull_request:
+    types: [opened, synchronize, reopened, edited, ready_for_review]
+
+concurrency:
+  group: pr-pipeline-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+env:
+  # ---------- Auto-merge rules: edit these per repo ----------
+  TEST_COMMAND: python3 scripts/test.py # how this repo runs its tests
+  MIN_CONFIDENCE: "0.8"                 # Claude's confidence (0-1) needed to auto-merge
+  MAX_SEVERITY: low                     # worst finding allowed: none | low | medium | high | critical
+  MAX_CHANGED_LINES: "300"              # bigger PRs always wait for you
+  # PRs touching these never auto-merge. Includes the guard's policy, thresholds, rules and eval
+  # answers, so a PR can't loosen the safety rules or edit the expected results and merge itself.
+  PROTECTED_PATHS: '^(\.github/|\.claude/|CLAUDE\.md$|guard/(policy\.md|config\.py|rules\.py)$|evals/(cases\.jsonl|recordings\.json)$)'
+  MERGE_METHOD: squash                  # squash | merge | rebase
+  # -----------------------------------------------------------
+
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@v6
+      - name: Run tests
+        run: bash -c "$TEST_COMMAND"
+
+  review:
+    # Skip drafts and PRs from forks (forks get no secrets anyway).
+    if: github.event.pull_request.draft == false && github.event.pull_request.head.repo.full_name == github.repository
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      pull-requests: write
+      id-token: write
+    outputs:
+      result: ${{ steps.claude.outputs.structured_output }}
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          fetch-depth: 1
+
+      - name: Claude reviews the PR against its spec
+        id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            You are the merge gate for pull request #${{ github.event.pull_request.number }} in ${{ github.repository }}.
+            The PR branch is checked out in the working directory.
+
+            1. Run `gh pr view ${{ github.event.pull_request.number }}` to read the description. Its "Spec" and
+               "Acceptance criteria" sections say what the change must do.
+            2. Run `gh pr diff ${{ github.event.pull_request.number }}` and read surrounding code as needed.
+            3. Judge:
+               - spec_met: the diff does everything the spec and acceptance criteria ask, and nothing unrelated.
+                 If the description has no spec, spec_met is false.
+               - findings: real bugs, security issues or broken behaviour, each with a severity
+                 (low, medium, high, critical). Do not report style nits.
+               - max_severity: the worst finding, or none.
+               - confidence: 0 to 1, how sure you are that merging this unreviewed is safe and correct.
+                 Be strict. Unclear specs, untested logic or risky areas lower it.
+               - verdict: pass only if spec_met is true and nothing is above low severity; otherwise fail.
+               - summary: two or three sentences for the PR author.
+            Do not post comments yourself; just return the result.
+          claude_args: |
+            --allowedTools "Read,Grep,Glob,Bash(gh pr view:*),Bash(gh pr diff:*)"
+            --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"spec_met":{"type":"boolean"},"max_severity":{"type":"string","enum":["none","low","medium","high","critical"]},"confidence":{"type":"number","minimum":0,"maximum":1},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string"},"file":{"type":"string"},"issue":{"type":"string"}},"required":["severity","issue"]}}},"required":["verdict","spec_met","max_severity","confidence","summary","findings"]}'
+
+      - name: Post review summary
+        env:
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          json="${RESULT:-}"; [ -n "$json" ] || json='{}'
+          body=$(echo "$json" | jq -r '
+            "### Claude review: **\(.verdict // "no result")**\n\n" +
+            "| Spec met | Worst finding | Confidence |\n|---|---|---|\n" +
+            "| \(.spec_met) | \(.max_severity) | \(.confidence) |\n\n" +
+            "\(.summary // "")\n\n" +
+            ((.findings // []) | map("- **\(.severity)** \(.file // ""): \(.issue)") | join("\n"))')
+          gh pr comment "$PR" --repo "$REPO" --body "$body" --edit-last --create-if-none \
+            || gh pr comment "$PR" --repo "$REPO" --body "$body"
+
+      - name: Fail if Claude found problems
+        env:
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          json="${RESULT:-}"; [ -n "$json" ] || json='{}'
+          verdict=$(echo "$json" | jq -r '.verdict // "none"')
+          if [ "$verdict" != "pass" ]; then
+            echo "::error::Claude review verdict: $verdict"
+            exit 1
+          fi
+
+  merge:
+    needs: [tests, review]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+    steps:
+      - name: Check auto-merge rules and merge
+        env:
+          RESULT: ${{ needs.review.outputs.result }}
+          GH_TOKEN: ${{ github.token }}
+          PR: ${{ github.event.pull_request.number }}
+          REPO: ${{ github.repository }}
+        run: |
+          set -euo pipefail
+          rank() { case "$1" in none) echo 0;; low) echo 1;; medium) echo 2;; high) echo 3;; *) echo 4;; esac; }
+
+          info=$(gh pr view "$PR" --repo "$REPO" --json additions,deletions,labels,files)
+          lines=$(echo "$info" | jq '.additions + .deletions')
+          labels=$(echo "$info" | jq -r '.labels[].name')
+          protected=$(echo "$info" | jq -r '.files[].path' | grep -E "$PROTECTED_PATHS" || true)
+          spec_met=$(echo "$RESULT" | jq -r '.spec_met')
+          severity=$(echo "$RESULT" | jq -r '.max_severity')
+          confidence=$(echo "$RESULT" | jq -r '.confidence')
+
+          reasons=()
+          grep -qx "no-automerge" <<<"$labels" && reasons+=("has the no-automerge label")
+          [ "$spec_met" = "true" ] || reasons+=("spec not met")
+          [ "$(rank "$severity")" -le "$(rank "$MAX_SEVERITY")" ] || reasons+=("worst finding is $severity (max $MAX_SEVERITY)")
+          awk -v c="$confidence" -v m="$MIN_CONFIDENCE" 'BEGIN { exit !(c >= m) }' || reasons+=("confidence $confidence < $MIN_CONFIDENCE")
+          [ "$lines" -le "$MAX_CHANGED_LINES" ] || reasons+=("$lines changed lines (max $MAX_CHANGED_LINES)")
+          [ -z "$protected" ] || reasons+=("touches protected paths: $(echo "$protected" | tr '\n' ' ')")
+
+          if [ ${#reasons[@]} -gt 0 ]; then
+            msg="Not auto-merging. Merge it yourself if you're happy with it:"
+            for r in "${reasons[@]}"; do msg+=$'\n'"- $r"; done
+            echo "$msg"
+            gh pr comment "$PR" --repo "$REPO" --body "$msg"
+            exit 0
+          fi
+
+          echo "All rules passed; merging."
+          gh pr merge "$PR" --repo "$REPO" --"$MERGE_METHOD" --delete-branch
