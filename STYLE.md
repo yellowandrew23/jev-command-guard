@@ -1,6 +1,6 @@
 # Style guide
 
-How code in this repo should read. The PR reviewer scores every change against this file (see `.claude/skills/style-review/`), and agents follow it when they write code. **Edit it to match your taste**: the reviewer judges against what's written here, not against its own preferences.
+How code in this repo should read. This file is the single source of the rules. Two skills apply it: `dev-style` when writing code, and `style-review` when the PR reviewer scores it. Neither skill has rules of its own, so writing and reviewing can't drift apart. **Edit this file to match your taste.**
 
 ## Principles
 
@@ -9,6 +9,7 @@ How code in this repo should read. The PR reviewer scores every change against t
 3. **Let errors surface.** Catch an exception only where you can do something useful about it. Never swallow one to make code "safe".
 4. **Match the code around you.** Naming, structure and idioms follow the existing file, even if you'd do it differently from scratch.
 5. **The diff does what the spec asks and nothing else.** No drive-by refactors, no speculative features, no "while I was here".
+6. **One path, no fallbacks.** Each thing is done one way. If it fails, it fails loudly: a crash or a red CI check is better than a quiet second path that never gets tested. A fallback is allowed only where failing loudly would be unsafe (a security check must fail closed, not open), and it gets a comment saying so.
 
 ## Slop: what to avoid
 
@@ -17,6 +18,11 @@ These are the patterns that make code read as machine-written. Each one costs st
 | Slop | Instead |
 |---|---|
 | Defensive checks for things that can't happen (`if x is not None` after `x` was just assigned) | Delete the check |
+| Defaults for values that are always there (`d.get("k", 0)` on a schema-required field, `${VAR:-x}`, jq `// "none"`) | Index it directly and let a missing value fail |
+| A second way of doing the same thing "in case" (backup provider, try A then B, a schedule *and* a trigger, "if the tool isn't installed, skip") | Pick one way |
+| Retry loops around calls that run once and can just be re-run | Call once; a failure is visible |
+| Swallowed failures in scripts (`\|\| true`, `2>/dev/null`, `except: pass`) | Let the step fail |
+| On/off switches and options nobody asked for | Hard-code the one behaviour; add the option when someone needs it |
 | `try/except Exception` that logs and continues, or re-raises unchanged | Let it raise, or catch the specific error you handle |
 | Nested `if`/`else` ladders | Early returns, a dict lookup, or one boolean expression |
 | Comments that narrate the code (`# increment counter`) | Comment *why*, only when it isn't obvious |

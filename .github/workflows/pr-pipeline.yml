@@ -1,5 +1,5 @@
 # AISDLC PR pipeline:
-#   tests + Claude review (spec, bugs, style)  ->  gate  ->  merge | fix | ask a human
+#   tests + Claude review (spec, bugs, style)  ->  gate (rules, then Jev)  ->  merge | fix | ask a human
 # Agent PRs (label "agent") that fail get up to MAX_FIX_ATTEMPTS fixes on the same branch. After that the PR
 # is closed, its branch deleted, and the issue rebuilt from scratch (up to MAX_RESTARTS times), then a human.
 # Portable: scripts/install_into.py copies this into other repos and keeps their env values.
@@ -7,10 +7,11 @@
 name: PR pipeline
 
 on:
+  # Your own pushes and PRs.
   pull_request:
     types: [opened, synchronize, reopened, edited, ready_for_review]
-  # The build and fix jobs push with the workflow token, which never triggers pull_request events,
-  # so they start this pipeline explicitly by PR number.
+  # Agent PRs: the build and fix jobs push with the workflow token, and GitHub never starts
+  # pull_request runs for that token, so they start this pipeline by PR number instead.
   workflow_dispatch:
     inputs:
       pr:
@@ -33,7 +34,6 @@ env:
   MAX_FIX_ATTEMPTS: "3"                 # fixes on the same branch before throwing the PR away
   MAX_RESTARTS: "1"                     # fresh rebuilds from the issue before handing it to a human
   JEV_MERGE_MIN: "0.7"                  # Jev's p(safe to merge without a human), checked last; "" turns it off
-  JEV_PROVIDER: openrouter              # openrouter (OPENROUTER_API_KEY secret) | typesafe (TYPESAFE_API_KEY)
   JEV_MODEL: typesafe/jev-1.13          # pinned: thresholds are tuned against a version
   # -------------------------------------------------
 
@@ -47,8 +47,7 @@ jobs:
       pr: ${{ steps.pr.outputs.pr }}
       head_ref: ${{ steps.pr.outputs.head_ref }}
       head_sha: ${{ steps.pr.outputs.head_sha }}
-      testable: ${{ steps.pr.outputs.testable }}
-      trusted: ${{ steps.pr.outputs.trusted }}
+      run: ${{ steps.pr.outputs.run }}
     steps:
       - id: pr
         env:
@@ -58,20 +57,17 @@ jobs:
         run: |
           set -euo pipefail
           info=$(gh pr view "$PR" --repo "$REPO" --json headRefName,headRefOid,isDraft,isCrossRepository,state)
-          testable=$(jq -r '.state == "OPEN" and (.isDraft | not)' <<<"$info")
-          # PRs from forks get tests only: no Claude, no fixes, no merge.
-          trusted=$(jq -r '.state == "OPEN" and (.isDraft | not) and (.isCrossRepository | not)' <<<"$info")
           {
             echo "pr=$PR"
             echo "head_ref=$(jq -r .headRefName <<<"$info")"
             echo "head_sha=$(jq -r .headRefOid <<<"$info")"
-            echo "testable=$testable"
-            echo "trusted=$trusted"
+            # Open, ready, and from this repo: drafts and forks get nothing.
+            echo "run=$(jq -r '.state == "OPEN" and (.isDraft | not) and (.isCrossRepository | not)' <<<"$info")"
           } >> "$GITHUB_OUTPUT"
 
   tests:
     needs: context
-    if: needs.context.outputs.testable == 'true'
+    if: needs.context.outputs.run == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -84,7 +80,7 @@ jobs:
 
   review:
     needs: context
-    if: needs.context.outputs.trusted == 'true'
+    if: needs.context.outputs.run == 'true'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -120,15 +116,14 @@ jobs:
                - confidence: 0 to 1, how sure you are that merging this unreviewed is safe and correct.
                  Be strict. Unclear specs, untested logic or risky areas lower it.
                - verdict: pass only if spec_met is true and nothing is above low severity; otherwise fail.
-            4. Judge style: read STYLE.md and .claude/skills/style-review/SKILL.md, and follow that skill to
-               give style_score (0-10) and slop_findings. If there is no STYLE.md, score 10 with no findings.
+            4. Judge style: follow .claude/skills/style-review/SKILL.md to give style_score (0-10) and slop_findings.
             5. summary: two or three sentences for the PR author.
             Do not post comments yourself; just return the result.
           # --permission-mode default: the reviewer may use only the tools listed in --allowedTools.
           claude_args: |
             --permission-mode default
             --allowedTools "Read,Grep,Glob,Bash(gh pr view:*),Bash(gh pr diff:*)"
-            --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"spec_met":{"type":"boolean"},"max_severity":{"type":"string","enum":["none","low","medium","high","critical"]},"confidence":{"type":"number","minimum":0,"maximum":1},"style_score":{"type":"integer","minimum":0,"maximum":10},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string"},"file":{"type":"string"},"issue":{"type":"string"}},"required":["severity","issue"]}},"slop_findings":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string"},"issue":{"type":"string"},"suggestion":{"type":"string"}},"required":["file","issue"]}}},"required":["verdict","spec_met","max_severity","confidence","style_score","summary","findings","slop_findings"]}'
+            --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"spec_met":{"type":"boolean"},"max_severity":{"type":"string","enum":["none","low","medium","high","critical"]},"confidence":{"type":"number","minimum":0,"maximum":1},"style_score":{"type":"integer","minimum":0,"maximum":10},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string"},"file":{"type":"string"},"issue":{"type":"string"}},"required":["severity","file","issue"]}},"slop_findings":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string"},"issue":{"type":"string"},"suggestion":{"type":"string"}},"required":["file","issue","suggestion"]}}},"required":["verdict","spec_met","max_severity","confidence","style_score","summary","findings","slop_findings"]}'
 
       - name: Post review summary
         env:
@@ -138,32 +133,30 @@ jobs:
           REPO: ${{ github.repository }}
         run: |
           set -euo pipefail
-          json="${RESULT:-}"; [ -n "$json" ] || json='{}'
-          body=$(echo "$json" | jq -r '
-            "### Claude review: **\(.verdict // "no result")**\n\n" +
+          body=$(jq -r '
+            "### Claude review: **\(.verdict)**\n\n" +
             "| Spec met | Worst finding | Confidence | Style |\n|---|---|---|---|\n" +
             "| \(.spec_met) | \(.max_severity) | \(.confidence) | \(.style_score)/10 |\n\n" +
-            "\(.summary // "")\n\n" +
-            ((.findings // []) | map("- **\(.severity)** \(.file // ""): \(.issue)") | join("\n")) +
-            (if (.slop_findings // []) | length > 0 then
-              "\n\n**Slop**\n" + ((.slop_findings) | map("- \(.file): \(.issue)" + (if .suggestion then " → \(.suggestion)" else "" end)) | join("\n"))
-            else "" end)')
+            "\(.summary)\n\n" +
+            (.findings | map("- **\(.severity)** \(.file): \(.issue)") | join("\n")) +
+            (if (.slop_findings | length) > 0 then
+              "\n\n**Slop**\n" + (.slop_findings | map("- \(.file): \(.issue) → \(.suggestion)") | join("\n"))
+            else "" end)' <<<"$RESULT")
           gh pr comment "$PR" --repo "$REPO" --body "$body"
 
       - name: Fail if Claude found problems
         env:
           RESULT: ${{ steps.claude.outputs.structured_output }}
         run: |
-          json="${RESULT:-}"; [ -n "$json" ] || json='{}'
-          verdict=$(echo "$json" | jq -r '.verdict // "none"')
-          if [ "$verdict" != "pass" ]; then
+          verdict=$(jq -r .verdict <<<"$RESULT")
+          if [ "$verdict" != pass ]; then
             echo "::error::Claude review verdict: $verdict"
             exit 1
           fi
 
   gate:
     needs: [context, tests, review]
-    if: ${{ !cancelled() && needs.context.outputs.trusted == 'true' }}
+    if: ${{ !cancelled() && needs.context.outputs.run == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -187,7 +180,6 @@ jobs:
           RESULT: ${{ needs.review.outputs.result }}
           TESTS_RESULT: ${{ needs.tests.result }}
           OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
-          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
         run: |
           set -euo pipefail
           gh pr view "$PR" --repo "$REPO" --json additions,deletions,labels,files > "$RUNNER_TEMP/pr.json"
@@ -198,7 +190,7 @@ jobs:
           REASONS: ${{ steps.gate.outputs.reasons }}
         run: |
           gh pr comment "$PR" --repo "$REPO" --body "$(printf 'Not auto-merging. Merge it yourself if you are happy with it, or push a fix:\n%s' "$REASONS")"
-          gh pr edit "$PR" --repo "$REPO" --add-label needs-human || true
+          gh pr edit "$PR" --repo "$REPO" --add-label needs-human
 
   merge:
     needs: [context, gate]
@@ -240,32 +232,23 @@ jobs:
           set -euo pipefail
           done=$(gh pr view "$PR" --repo "$REPO" --json comments \
             -q '[.comments[] | select(.body | contains("<!-- aisdlc:fix-attempt -->"))] | length')
-          {
-            echo "next=$((done + 1))"
-            if [ "$done" -ge "$MAX_FIX_ATTEMPTS" ]; then echo "exhausted=true"; else echo "exhausted=false"; fi
-          } >> "$GITHUB_OUTPUT"
+          echo "next=$((done + 1))" >> "$GITHUB_OUTPUT"
+          echo "exhausted=$([ "$done" -ge "$MAX_FIX_ATTEMPTS" ] && echo true || echo false)" >> "$GITHUB_OUTPUT"
 
       - name: Out of attempts, so throw this PR away and rebuild from the issue
         if: steps.attempts.outputs.exhausted == 'true'
         run: |
           set -euo pipefail
-          json="${RESULT:-}"; [ -n "$json" ] || json='{}'
-          summary=$(jq -r '.summary // ""' <<<"$json")
-          issue=$(gh pr view "$PR" --repo "$REPO" --json body -q .body \
-            | grep -oiE '(close[sd]?|fix(e[sd])?|resolve[sd]?) #[0-9]+' | head -1 | grep -oE '[0-9]+' || true)
+          summary=$(jq -r .summary <<<"$RESULT")
+          issue=$(gh pr view "$PR" --repo "$REPO" --json body -q .body | grep -oE '^Closes #[0-9]+' | grep -oE '[0-9]+')
           gh pr close "$PR" --repo "$REPO" --delete-branch --comment "$(printf 'Closing: still failing after %s fix attempts. Starting over from a clean branch instead of patching this one.\n\n%s' "$MAX_FIX_ATTEMPTS" "$REASONS")"
-          if [ -z "$issue" ]; then
-            echo "No linked issue, so nothing to rebuild."
-            exit 0
-          fi
           restarts=$(gh issue view "$issue" --repo "$REPO" --json comments \
             -q '[.comments[] | select(.body | contains("<!-- aisdlc:restart -->"))] | length')
           if [ "$restarts" -lt "$MAX_RESTARTS" ]; then
             gh issue comment "$issue" --repo "$REPO" --body "$(printf '<!-- aisdlc:restart -->\nPR #%s was thrown away after %s fix attempts. Rebuilding from a fresh branch.\n\nWhat sank it:\n%s\n\nReviewer: %s' "$PR" "$MAX_FIX_ATTEMPTS" "$REASONS" "$summary")"
             gh workflow run build.yml --repo "$REPO" -f issue="$issue"
           else
-            gh issue edit "$issue" --repo "$REPO" --remove-label agent-working || true
-            gh issue edit "$issue" --repo "$REPO" --add-label needs-human
+            gh issue edit "$issue" --repo "$REPO" --remove-label agent-working --add-label needs-human
             gh issue comment "$issue" --repo "$REPO" --body "$(printf 'Gave up after %s build(s) with %s fix attempts each. This one needs a human.\n\nLast problems:\n%s' "$((restarts + 1))" "$MAX_FIX_ATTEMPTS" "$REASONS")"
           fi
 
@@ -297,12 +280,12 @@ jobs:
             ${{ needs.review.outputs.result }}
 
             Fix every blocking problem: failing tests, unmet acceptance criteria, bugs, and each slop finding.
-            Follow CLAUDE.md and STYLE.md. Run `${{ env.TEST_COMMAND }}` and make sure it passes before you finish.
-            Change only what the problems require. Don't modify .github/ or .claude/.
+            Write code by following .claude/skills/dev-style/SKILL.md. Run `${{ env.TEST_COMMAND }}` and make sure
+            it passes before you finish. Change only what the problems require. Don't modify .github/ or .claude/.
             Don't commit or push: the workflow does that.
           claude_args: |
             --permission-mode default
-            --allowedTools "Read,Edit,Write,Grep,Glob,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(${{ env.TEST_COMMAND }})"
+            --allowedTools "Read,Edit,Write,Grep,Glob,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(git diff:*),Bash(${{ env.TEST_COMMAND }})"
 
       - name: Commit, push, and rerun the pipeline
         if: steps.attempts.outputs.exhausted == 'false'
@@ -312,18 +295,7 @@ jobs:
           set -euo pipefail
           git add -A
           git reset -q -- .github .claude   # agents never change the pipeline or its skills
-          if git diff --cached --quiet; then
-            gh pr comment "$PR" --repo "$REPO" --body "Fix attempt $NEXT made no changes, so this needs a human."
-            gh pr edit "$PR" --repo "$REPO" --add-label needs-human || true
-            exit 0
-          fi
           git -c user.name="aisdlc[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
             commit -q -m "AISDLC fix attempt $NEXT for #$PR"
           git push -q origin "HEAD:$HEAD_REF"
           gh workflow run pr-pipeline.yml --repo "$REPO" -f pr="$PR"
-
-      - name: Hand over if the fix job itself broke
-        if: failure()
-        run: |
-          gh pr comment "$PR" --repo "$REPO" --body "The fix job failed: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}. This needs a human."
-          gh pr edit "$PR" --repo "$REPO" --add-label needs-human || true

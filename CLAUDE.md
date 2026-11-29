@@ -12,4 +12,4 @@ Decides whether an AI agent may run a shell command: hard rules (`guard/rules.py
 - If you change `guard/policy.md`, the question in `guard/decide.py`, `evals/cases.jsonl` or `config.MODEL`, the recordings are stale: say so in the PR so the owner re-records with `python3 -m evals.run --backend record`.
 - Never edit `evals/recordings.json` by hand; it holds real Jev answers.
 - When adding a hard rule, add both a test in `tests/test_rules.py` and an eval case.
-- Write code the way `STYLE.md` describes; the reviewer scores every PR against it.
+- Write code with the `dev-style` skill, which applies `STYLE.md`; the reviewer scores every PR against the same file.

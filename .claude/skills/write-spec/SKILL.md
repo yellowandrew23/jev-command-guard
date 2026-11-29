@@ -9,11 +9,11 @@ The issue you write is the **only** thing the build agent sees. The reviewer the
 
 ## 1. Find the repo
 
-Use the repo the user names. Otherwise use the current directory's GitHub remote (`gh repo view --json nameWithOwner -q .nameWithOwner`). If neither is clear, ask.
+The repo the user names, as `OWNER/REPO`. Ask if they haven't said.
 
 ## 2. Understand the request
 
-Read the relevant code if you can, so the spec names real files and functions. Ask the user at most three questions, and only ones whose answer changes what gets built. Don't ask about details the implementer can decide.
+Read the relevant code, so the spec names real files and functions. Ask the user at most three questions, and only ones whose answer changes what gets built. Don't ask about details the implementer can decide.
 
 ## 3. Size it
 
@@ -49,6 +49,4 @@ Show the user the title and body. Once they approve, create the issue:
 gh issue create --repo OWNER/REPO --title "..." --body-file /tmp/spec.md --label agent-ready
 ```
 
-The `agent-ready` label starts the build agent straight away. If the user wants to look again first, leave the label off and tell them to add it when they're ready.
-
-If there's no `gh` or GitHub tool in this environment (for example, in a plain chat), give the user the finished title and body to paste into a new issue, and remind them to add the `agent-ready` label.
+The `agent-ready` label starts the build agent straight away.

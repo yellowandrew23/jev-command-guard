@@ -1,23 +1,12 @@
-"""Ask Jev (TypeSafe's decision model) one calibrated question: is this PR safe to merge without a human?
+"""Ask Jev (TypeSafe's decision model, via OpenRouter) whether a PR is safe to merge without a human.
 
-Called by gate.py only after every other rule has passed. Standard library only.
-Provider and model come from the environment:
-    JEV_PROVIDER  openrouter (default) | typesafe
-    JEV_MODEL     typesafe/jev-1.13 on OpenRouter, jev-1.14.0 on TypeSafe
-    OPENROUTER_API_KEY or TYPESAFE_API_KEY
+Called by gate.py only after every other rule has passed. Needs OPENROUTER_API_KEY and JEV_MODEL.
 """
-from __future__ import annotations
-
 import json
 import os
-import time
-import urllib.error
 import urllib.request
 
-PROVIDERS = {
-    "openrouter": ("https://openrouter.ai/api/alpha/decisions", "OPENROUTER_API_KEY", "typesafe/jev-1.13"),
-    "typesafe": ("https://api.typesafe.ai/v1/systemone", "TYPESAFE_API_KEY", "jev-1.14.0"),
-}
+URL = "https://openrouter.ai/api/alpha/decisions"
 QUESTION = (
     "An automated pipeline is about to merge this pull request with no human review. `review` and `findings` "
     "come from an AI code reviewer that has already approved it; `files` and `changed_lines` describe the diff. "
@@ -27,54 +16,28 @@ QUESTION = (
 )
 
 
-class JevError(Exception):
-    """Jev gave no usable answer: no key, network error, HTTP error or unexpected response."""
-
-
-def merge_request(review: dict, pr: dict, tests_passed: bool, model: str) -> dict:
+def merge_request(review: dict, pr: dict, tests_passed: bool) -> dict:
     # Everything about the PR goes in `state` as data; the question stays fixed.
     return {
-        "model": model,
+        "model": os.environ["JEV_MODEL"],
         "state": {
             "tests_passed": tests_passed,
-            "review": {key: review.get(key) for key in
+            "review": {key: review[key] for key in
                        ("verdict", "spec_met", "max_severity", "confidence", "style_score", "summary")},
-            "findings": review.get("findings", []),
-            "slop_findings": len(review.get("slop_findings", [])),
-            "changed_lines": pr.get("additions", 0) + pr.get("deletions", 0),
-            "files": [f["path"] for f in pr.get("files", [])],
+            "findings": review["findings"],
+            "slop_findings": len(review["slop_findings"]),
+            "changed_lines": pr["additions"] + pr["deletions"],
+            "files": [f["path"] for f in pr["files"]],
         },
         "questions": {"safe_to_merge": {"type": "noul", "instructions": QUESTION}},
     }
 
 
-def ask(body: dict, retries: int = 2, timeout: float = 15.0) -> float:
-    """Return Jev's probability that the answer is yes."""
-    url, key_var, _ = PROVIDERS[os.environ.get("JEV_PROVIDER", "openrouter")]
-    key = os.environ.get(key_var)
-    if not key:
-        raise JevError(f"{key_var} is not set")
-
-    request = urllib.request.Request(url, data=json.dumps(body).encode(), method="POST",
-                                     headers={"Authorization": f"Bearer {key}", "Content-Type": "application/json"})
-    for attempt in range(retries + 1):
-        try:
-            with urllib.request.urlopen(request, timeout=timeout) as response:
-                return float(json.load(response)["answers"]["safe_to_merge"]["noul"])
-        except urllib.error.HTTPError as e:
-            if (e.code in (429, 529) or e.code >= 500) and attempt < retries:
-                time.sleep(2 ** attempt)
-                continue
-            raise JevError(f"HTTP {e.code}: {e.read()[:200].decode(errors='replace')}") from e
-        except (urllib.error.URLError, TimeoutError) as e:
-            if attempt < retries:
-                time.sleep(2 ** attempt)
-                continue
-            raise JevError(f"could not reach Jev: {e}") from e
-        except (KeyError, TypeError, ValueError) as e:
-            raise JevError(f"unexpected response: {e!r}") from e
-    raise JevError("unreachable")
-
-
-def default_model() -> str:
-    return os.environ.get("JEV_MODEL") or PROVIDERS[os.environ.get("JEV_PROVIDER", "openrouter")][2]
+def ask(body: dict) -> float:
+    """Jev's probability that the answer is yes."""
+    request = urllib.request.Request(URL, data=json.dumps(body).encode(), method="POST", headers={
+        "Authorization": f"Bearer {os.environ['OPENROUTER_API_KEY']}",
+        "Content-Type": "application/json",
+    })
+    with urllib.request.urlopen(request, timeout=30) as response:
+        return json.load(response)["answers"]["safe_to_merge"]["noul"]
