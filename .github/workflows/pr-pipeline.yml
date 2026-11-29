@@ -27,7 +27,7 @@ env:
   TEST_COMMAND: python3 scripts/test.py # how this repo runs its tests
   MIN_CONFIDENCE: "0.8"                 # Claude's confidence (0-1) needed to auto-merge
   MAX_SEVERITY: low                     # worst finding allowed: none | low | medium | high | critical
-  MIN_STYLE_SCORE: "7"                  # slop meter: 0-10 against STYLE.md
+  MIN_STYLE_SCORE: "9"                  # slop meter: 0-10 against STYLE.md
   MAX_CHANGED_LINES: "300"              # bigger PRs always wait for you
   PROTECTED_PATHS: '^(\.github/|\.claude/|CLAUDE\.md$|STYLE\.md$|guard/(policy\.md|config\.py|rules\.py)$|evals/(cases\.jsonl|recordings\.json)$)'
   MERGE_METHOD: squash                  # squash | merge | rebase

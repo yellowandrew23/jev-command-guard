@@ -17,13 +17,13 @@ You are judging **how the changed code reads**, not whether it works. Correctnes
    - `issue`: what the slop is, named after its row in the table
    - `suggestion`: the plainer version, in one line
 5. Check principle 6 on its own: every fallback, default, retry, alternative path or swallowed failure in the change is a finding, **unless** it guards a failure that would otherwise be unsafe *and* has a comment saying so.
-6. Give a `style_score` from 0 to 10:
+6. Give a `style_score` from 0 to 10. Score what you see; the pass mark is set by the pipeline, not here:
 
 | Score | Meaning |
 |---|---|
 | 10 | Reads as if the STYLE.md author wrote it. Nothing to change. |
 | 8–9 | One or two small things a reviewer might mention and still approve. |
-| 7 | Noticeable slop, but contained: a few lines to tidy. The lowest passing score. |
+| 7 | Noticeable slop, but contained: a few lines to tidy. |
 | 4–6 | Would ask for a rewrite of parts: slop patterns repeat, or an abstraction or fallback isn't earned. |
 | 0–3 | Mostly slop: the change is several times longer than it needs to be. |
 
