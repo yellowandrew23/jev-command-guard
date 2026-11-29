@@ -1,17 +1,17 @@
-# AISDLC spec agent: turns a plain-English "Idea" issue into a spec, then starts the build agent on it.
-#
-# Starts when an issue gets the "agent-idea" label (the Idea issue template adds it on submit).
-# Only labels added by people with write access count: the repo is public.
+# AISDLC spec agent: the way into the loop. Every new issue opened by someone with write access lands here,
+# however it was created (GitHub app, Claude Code on your phone, the API).
+#   - already a spec (## Spec + ## Acceptance criteria): start the build agent
+#   - a request for a change in plain English: rewrite the issue into a spec, then start the build agent
+#   - not a request for a change (a note, question or test): say so and stop
 
-name: Spec from idea
+name: Spec from issue
 
 on:
   issues:
-    types: [labeled]
+    types: [opened]
 
 jobs:
   spec:
-    if: github.event.label.name == 'agent-idea'
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -23,50 +23,88 @@ jobs:
       REPO: ${{ github.repository }}
       ISSUE: ${{ github.event.issue.number }}
     steps:
-      - name: Check the label came from someone with write access
+      - name: Check the issue came from someone with write access
         env:
           SENDER: ${{ github.event.sender.login }}
         run: |
           permission=$(gh api "repos/$REPO/collaborators/$SENDER/permission" -q .permission)
           case "$permission" in
             admin|maintain|write) echo "$SENDER has $permission access." ;;
-            *) echo "::error::$SENDER has $permission access; only people with write access can start the spec agent."; exit 1 ;;
+            *) echo "::error::$SENDER has $permission access; only people with write access can start the agents."; exit 1 ;;
           esac
 
+      - name: Is it already a spec?
+        id: kind
+        env:
+          BODY: ${{ github.event.issue.body }}
+        run: |
+          if grep -q '^## Spec' <<<"$BODY" && grep -q '^## Acceptance criteria' <<<"$BODY"; then
+            echo "spec=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "spec=false" >> "$GITHUB_OUTPUT"
+          fi
+
       - uses: actions/checkout@v6
+        if: steps.kind.outputs.spec == 'false'
 
       - name: Claude writes the spec
         id: claude
+        if: steps.kind.outputs.spec == 'false'
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
           prompt: |
-            Issue #${{ env.ISSUE }} in ${{ github.repository }} describes an idea in plain English. Run
-            `gh issue view ${{ env.ISSUE }}` to read it. The default branch is checked out.
+            Issue #${{ env.ISSUE }} in ${{ github.repository }} was just opened. Run `gh issue view ${{ env.ISSUE }}`
+            to read it. The default branch is checked out.
 
-            Turn it into a spec by following steps 2 to 4 of .claude/skills/write-spec/SKILL.md. Skip step 1
-            (the repo is this one) and step 5 (this workflow updates the issue). Nobody is here to answer
-            questions, so where the idea leaves something open, pick what its author most likely meant and
-            say what you assumed in the Spec section. If the idea is too big for one PR, write a spec for the
-            first slice only and list the rest under Out of scope as follow-ups.
+            First decide whether it asks for a change to this repo (a feature, fix or improvement). A note, a
+            question, or a test of the issue tracker is not: return build=false with a one-sentence reason,
+            and empty title and body.
 
-            Return the issue title and the spec body (starting at "## Spec").
+            If it is, set build=true and turn it into a spec by following steps 2 to 4 of
+            .claude/skills/write-spec/SKILL.md. Skip step 1 (the repo is this one) and step 5 (this workflow
+            updates the issue). Nobody is here to answer questions, so where the issue leaves something open,
+            pick what its author most likely meant and say what you assumed in the Spec section. If it is too
+            big for one PR, write a spec for the first slice only and list the rest under Out of scope as
+            follow-ups. Return the issue title and the spec body (starting at "## Spec").
           claude_args: |
             --permission-mode default
             --allowedTools "Read,Grep,Glob,Bash(gh issue view:*)"
-            --json-schema '{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title","body"]}'
+            --json-schema '{"type":"object","properties":{"build":{"type":"boolean"},"reason":{"type":"string"},"title":{"type":"string"},"body":{"type":"string"}},"required":["build","reason","title","body"]}'
 
-      - name: Replace the idea with the spec and start the build
+      - name: Build it?
+        id: decide
+        env:
+          SPEC: ${{ steps.kind.outputs.spec }}
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          if [ "$SPEC" = true ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          else
+            echo "build=$(jq -r .build <<<"$RESULT")" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Not a change request, so stop here
+        if: steps.decide.outputs.build == 'false'
         env:
           RESULT: ${{ steps.claude.outputs.structured_output }}
         run: |
+          gh issue comment "$ISSUE" --repo "$REPO" --body "Not building this: $(jq -r .reason <<<"$RESULT") If it should be built, add the \`agent-ready\` label."
+
+      - name: Replace the issue with the spec
+        if: steps.kind.outputs.spec == 'false' && steps.decide.outputs.build == 'true'
+        env:
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+          ORIGINAL: ${{ github.event.issue.body }}
+        run: |
           set -euo pipefail
-          idea=$(gh issue view "$ISSUE" --repo "$REPO" --json body -q .body)
           {
             jq -r .body <<<"$RESULT"
-            printf '\n\n<details><summary>Original idea</summary>\n\n%s\n\n</details>\n' "$idea"
+            printf '\n\n<details><summary>Original request</summary>\n\n%s\n\n</details>\n' "$ORIGINAL"
           } > "$RUNNER_TEMP/spec.md"
-          gh issue edit "$ISSUE" --repo "$REPO" --title "$(jq -r .title <<<"$RESULT")" \
-            --body-file "$RUNNER_TEMP/spec.md" --remove-label agent-idea
-          gh workflow run build.yml --repo "$REPO" -f issue="$ISSUE"
-          gh issue comment "$ISSUE" --repo "$REPO" --body "Spec written from your idea (it's in the issue now). Building it."
+          gh issue edit "$ISSUE" --repo "$REPO" --title "$(jq -r .title <<<"$RESULT")" --body-file "$RUNNER_TEMP/spec.md"
+          gh issue comment "$ISSUE" --repo "$REPO" --body "Wrote a spec from your request (it's in the issue now; your words are at the bottom)."
+
+      - name: Start the build
+        if: steps.decide.outputs.build == 'true'
+        run: gh workflow run build.yml --repo "$REPO" -f issue="$ISSUE"
