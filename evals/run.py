@@ -13,6 +13,7 @@ import argparse
 import hashlib
 import json
 import sys
+import time
 from pathlib import Path
 from typing import Callable, List, Optional
 
@@ -146,7 +147,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     else:
         send = JevClient().system_one
 
+    started = time.monotonic()
     results = evaluate(cases, send)
+    elapsed = time.monotonic() - started
 
     if args.backend == "record":
         RECORDINGS.write_text(json.dumps(recordings, indent=2, sort_keys=True) + "\n")
@@ -165,6 +168,7 @@ def main(argv: Optional[List[str]] = None) -> int:
     per_source = ", ".join(f"{s} {a['correct']}/{a['decided']}" for s, a in summary["accuracy_by_source"].items())
     print(f"accuracy by source: {per_source}")
     print(f"ask rate:        {summary['ask_rate']:.0%} (max {config.EVAL_MAX_ASK_RATE:.0%})")
+    print(f"time:            {elapsed:.1f}s ({len(results)} cases)")
 
     if args.case:
         # Gates are rates over the whole set; on a hand-picked subset they mean nothing.
