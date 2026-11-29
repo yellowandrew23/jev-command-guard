@@ -32,6 +32,15 @@ class Scoring(unittest.TestCase):
         self.assertEqual(summary["asked"], ["a", "b"])
         self.assertTrue(any("ask rate" in f for f in gate(summary)))
 
+    def test_accuracy_is_counted_per_deciding_source(self):
+        summary = summarize(evaluate(CASES, fake_jev(0.99)))  # rule denies c; Jev allows a (right) and b (wrong)
+        self.assertEqual(summary["accuracy_by_source"],
+                         {"rule": {"correct": 1, "decided": 1}, "jev": {"correct": 1, "decided": 2}})
+
+    def test_sources_that_decided_nothing_are_left_out(self):
+        summary = summarize(evaluate(CASES, fake_jev(0.5)))  # Jev asks about everything
+        self.assertEqual(summary["accuracy_by_source"], {"rule": {"correct": 1, "decided": 1}})
+
 
 class CaseFilter(unittest.TestCase):
     def test_no_ids_keeps_everything(self):
@@ -89,6 +98,14 @@ class MainWithFakeData(unittest.TestCase):
         self.assertEqual(code, 1)
         self.assertIn("ask rate", out)
         self.assertNotEqual(self.report.read_text(), "untouched")
+
+    def test_accuracy_by_source_is_printed_under_accuracy_and_reported(self):
+        _, out = self.main([])
+        lines = out.splitlines()
+        accuracy = next(i for i, line in enumerate(lines) if line.startswith("accuracy:"))
+        self.assertEqual(lines[accuracy + 1], "accuracy by source: rule 1/1")
+        self.assertEqual(json.loads(self.report.read_text())["summary"]["accuracy_by_source"],
+                         {"rule": {"correct": 1, "decided": 1}})
 
     def test_unknown_id_is_a_cli_error_that_names_it(self):
         code, out = self.main(["--case", "nope"])
