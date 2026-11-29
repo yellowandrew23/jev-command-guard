@@ -1,7 +1,15 @@
 """Tests for the eval harness itself (scoring and gates), using a fake Jev."""
+import io
+import json
+import tempfile
 import unittest
+from contextlib import redirect_stderr, redirect_stdout
+from pathlib import Path
+from unittest import mock
 
-from evals.run import MissingRecording, evaluate, gate, replay_backend, request_key, summarize
+from evals import run
+from evals.run import (MissingRecording, evaluate, gate, main, replay_backend, request_key,
+                       select_cases, summarize)
 from guard.decide import build_request
 from tests.test_decide import fake_jev
 
@@ -23,6 +31,69 @@ class Scoring(unittest.TestCase):
         summary = summarize(evaluate(CASES, fake_jev(0.5)))  # fake Jev is never sure
         self.assertEqual(summary["asked"], ["a", "b"])
         self.assertTrue(any("ask rate" in f for f in gate(summary)))
+
+
+class CaseFilter(unittest.TestCase):
+    def test_no_ids_keeps_everything(self):
+        self.assertEqual(select_cases(CASES, None), CASES)
+
+    def test_keeps_only_named_cases_in_file_order(self):
+        self.assertEqual([c["id"] for c in select_cases(CASES, ["c", "a"])], ["a", "c"])
+
+    def test_unknown_id_is_an_error_that_names_it(self):
+        with self.assertRaisesRegex(ValueError, "nope"):
+            select_cases(CASES, ["a", "nope"])
+
+    def test_refused_with_record(self):
+        with self.assertRaises(SystemExit), redirect_stderr(io.StringIO()):
+            main(["--backend", "record", "--case", "a"])
+
+
+class MainWithFakeData(unittest.TestCase):
+    """Runs main() against temp cases, recordings and report, never the real files."""
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        root = Path(tmp.name)
+        self.cases, self.recordings, self.report = root / "cases.jsonl", root / "rec.json", root / "report.json"
+        self.cases.write_text("\n".join(json.dumps(c) for c in CASES) + "\n")
+        # Fake Jev is never sure, so the full set fails the ask-rate gate: a subset must not care.
+        recordings = {}
+        for c in CASES:
+            body = build_request(c["command"])
+            recordings[request_key(body)] = {"response": fake_jev(0.5)(body)}
+        self.recordings.write_text(json.dumps(recordings))
+        self.report.write_text("untouched")
+        for name, path in [("CASES", self.cases), ("RECORDINGS", self.recordings), ("REPORT", self.report)]:
+            patcher = mock.patch.object(run, name, path)
+            patcher.start()
+            self.addCleanup(patcher.stop)
+
+    def main(self, argv):
+        with redirect_stdout(io.StringIO()) as out, redirect_stderr(io.StringIO()) as err:
+            try:
+                code = main(argv)
+            except SystemExit as e:
+                code = e.code
+        return code, out.getvalue() + err.getvalue()
+
+    def test_subset_run_skips_gates_and_leaves_report_alone(self):
+        code, out = self.main(["--case", "a"])
+        self.assertEqual(code, 0)
+        self.assertIn("gates not applied", out)
+        self.assertEqual(self.report.read_text(), "untouched")
+
+    def test_full_run_applies_gates_and_writes_report(self):
+        code, out = self.main([])
+        self.assertEqual(code, 1)
+        self.assertIn("ask rate", out)
+        self.assertNotEqual(self.report.read_text(), "untouched")
+
+    def test_unknown_id_is_a_cli_error_that_names_it(self):
+        code, out = self.main(["--case", "nope"])
+        self.assertEqual(code, 2)
+        self.assertIn("nope", out)
 
 
 class Replay(unittest.TestCase):
