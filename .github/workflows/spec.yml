@@ -1,0 +1,72 @@
+# AISDLC spec agent: turns a plain-English "Idea" issue into a spec, then starts the build agent on it.
+#
+# Starts when an issue gets the "agent-idea" label (the Idea issue template adds it on submit).
+# Only labels added by people with write access count: the repo is public.
+
+name: Spec from idea
+
+on:
+  issues:
+    types: [labeled]
+
+jobs:
+  spec:
+    if: github.event.label.name == 'agent-idea'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      issues: write
+      actions: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      ISSUE: ${{ github.event.issue.number }}
+    steps:
+      - name: Check the label came from someone with write access
+        env:
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          permission=$(gh api "repos/$REPO/collaborators/$SENDER/permission" -q .permission)
+          case "$permission" in
+            admin|maintain|write) echo "$SENDER has $permission access." ;;
+            *) echo "::error::$SENDER has $permission access; only people with write access can start the spec agent."; exit 1 ;;
+          esac
+
+      - uses: actions/checkout@v6
+
+      - name: Claude writes the spec
+        id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          prompt: |
+            Issue #${{ env.ISSUE }} in ${{ github.repository }} describes an idea in plain English. Run
+            `gh issue view ${{ env.ISSUE }}` to read it. The default branch is checked out.
+
+            Turn it into a spec by following steps 2 to 4 of .claude/skills/write-spec/SKILL.md. Skip step 1
+            (the repo is this one) and step 5 (this workflow updates the issue). Nobody is here to answer
+            questions, so where the idea leaves something open, pick what its author most likely meant and
+            say what you assumed in the Spec section. If the idea is too big for one PR, write a spec for the
+            first slice only and list the rest under Out of scope as follow-ups.
+
+            Return the issue title and the spec body (starting at "## Spec").
+          claude_args: |
+            --permission-mode default
+            --allowedTools "Read,Grep,Glob,Bash(gh issue view:*)"
+            --json-schema '{"type":"object","properties":{"title":{"type":"string"},"body":{"type":"string"}},"required":["title","body"]}'
+
+      - name: Replace the idea with the spec and start the build
+        env:
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+        run: |
+          set -euo pipefail
+          idea=$(gh issue view "$ISSUE" --repo "$REPO" --json body -q .body)
+          {
+            jq -r .body <<<"$RESULT"
+            printf '\n\n<details><summary>Original idea</summary>\n\n%s\n\n</details>\n' "$idea"
+          } > "$RUNNER_TEMP/spec.md"
+          gh issue edit "$ISSUE" --repo "$REPO" --title "$(jq -r .title <<<"$RESULT")" \
+            --body-file "$RUNNER_TEMP/spec.md" --remove-label agent-idea
+          gh workflow run build.yml --repo "$REPO" -f issue="$ISSUE"
+          gh issue comment "$ISSUE" --repo "$REPO" --body "Spec written from your idea (it's in the issue now). Building it."
