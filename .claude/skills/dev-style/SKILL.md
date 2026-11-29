@@ -5,7 +5,7 @@ description: Write code in this repo's style (STYLE.md): plain, no slop, no fall
 
 # Write code in the repo's style
 
-`STYLE.md` holds the rules; this skill is how to apply them while writing. The PR reviewer scores your change against the same file with the `style-review` skill, and blocks anything under the repo's minimum (7/10). Aim for 9 or more.
+`STYLE.md` holds the rules; this skill is how to apply them while writing. The PR reviewer scores your change against the same file with the `style-review` skill, and blocks anything under the repo's `MIN_STYLE_SCORE` (in `.github/workflows/pr-pipeline.yml`). Aim for 10.
 
 ## Before writing
 
@@ -25,6 +25,6 @@ Write the version a reviewer wouldn't trim:
 Review your own diff the way `style-review` will (`git diff`):
 1. Go down `STYLE.md`'s slop table row by row and look for each pattern in the lines you added.
 2. For each one you find, apply the "Instead" column.
-3. Give the diff a score with the rubric in `.claude/skills/style-review/SKILL.md`. If it's under 9, fix it and look again.
+3. Give the diff a score with the rubric in `.claude/skills/style-review/SKILL.md`. If it's under 10, fix it and look again.
 
 Then run the tests.
