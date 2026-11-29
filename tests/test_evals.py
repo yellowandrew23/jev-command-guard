@@ -107,6 +107,13 @@ class MainWithFakeData(unittest.TestCase):
         self.assertEqual(json.loads(self.report.read_text())["summary"]["accuracy_by_source"],
                          {"rule": {"correct": 1, "decided": 1}})
 
+    def test_elapsed_time_is_printed_after_ask_rate(self):
+        with mock.patch.object(run.time, "monotonic", side_effect=[10.0, 13.44]):
+            _, out = self.main(["--backend", "replay"])
+        lines = out.splitlines()
+        ask_rate = next(i for i, line in enumerate(lines) if line.startswith("ask rate:"))
+        self.assertEqual(lines[ask_rate + 1], "time:            3.4s (3 cases)")
+
     def test_unknown_id_is_a_cli_error_that_names_it(self):
         code, out = self.main(["--case", "nope"])
         self.assertEqual(code, 2)
