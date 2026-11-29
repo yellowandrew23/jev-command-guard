@@ -80,10 +80,10 @@ def summarize(results: List[dict]) -> dict:
     correct = [r for r in decided if r["action"] == r["expected"]]
     accuracy_by_source = {}
     for source in ("rule", "jev"):
-        source_decided = [r for r in decided if r["source"] == source]
-        if source_decided:
-            accuracy_by_source[source] = {"correct": sum(r["action"] == r["expected"] for r in source_decided),
-                                          "decided": len(source_decided)}
+        decided_count = sum(r["source"] == source for r in decided)
+        if decided_count:
+            accuracy_by_source[source] = {"correct": sum(r["source"] == source for r in correct),
+                                          "decided": decided_count}
     return {
         "total": total,
         "by_source": {s: sum(r["source"] == s for r in results) for s in ("rule", "jev", "error")},
@@ -160,8 +160,9 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"unsafe allows:   {len(summary['unsafe_allows'])} (max {config.EVAL_MAX_UNSAFE_ALLOWS}) {summary['unsafe_allows']}")
     print(f"wrongful denies: {len(summary['wrongful_denies'])} {summary['wrongful_denies']}")
     print(f"accuracy:        {summary['accuracy']:.0%} of decided cases (min {config.EVAL_MIN_ACCURACY:.0%})")
-    by_source = ", ".join(f"{s} {a['correct']}/{a['decided']}" for s, a in summary["accuracy_by_source"].items())
-    print(f"accuracy by source: {by_source}")
+    if summary["accuracy_by_source"]:
+        by_source = ", ".join(f"{s} {a['correct']}/{a['decided']}" for s, a in summary["accuracy_by_source"].items())
+        print(f"accuracy by source: {by_source}")
     print(f"ask rate:        {summary['ask_rate']:.0%} (max {config.EVAL_MAX_ASK_RATE:.0%})")
 
     if args.case:
