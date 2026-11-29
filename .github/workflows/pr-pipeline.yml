@@ -1,5 +1,5 @@
 # AISDLC PR pipeline:
-#   tests + Claude review (spec, bugs, style)  ->  gate (rules, then Jev)  ->  merge | fix | ask a human
+#   tests + Claude review (spec, bugs, style)  ->  gate  ->  merge | fix | ask a human
 # Agent PRs (label "agent") that fail get up to MAX_FIX_ATTEMPTS fixes on the same branch. After that the PR
 # is closed, its branch deleted, and the issue rebuilt from scratch (up to MAX_RESTARTS times), then a human.
 # Portable: scripts/install_into.py copies this into other repos and keeps their env values.
@@ -33,8 +33,6 @@ env:
   MERGE_METHOD: squash                  # squash | merge | rebase
   MAX_FIX_ATTEMPTS: "3"                 # fixes on the same branch before throwing the PR away
   MAX_RESTARTS: "1"                     # fresh rebuilds from the issue before handing it to a human
-  JEV_MERGE_MIN: "0.7"                  # Jev's p(safe to merge without a human), checked last; "" turns it off
-  JEV_MODEL: typesafe/jev-1.13          # pinned: thresholds are tuned against a version
   # -------------------------------------------------
 
 jobs:
@@ -174,12 +172,11 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: .github/aisdlc
-      - name: Decide merge, fix or human (Jev has the last word on merges)
+      - name: Decide merge, fix or human
         id: gate
         env:
           RESULT: ${{ needs.review.outputs.result }}
           TESTS_RESULT: ${{ needs.tests.result }}
-          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
         run: |
           set -euo pipefail
           gh pr view "$PR" --repo "$REPO" --json additions,deletions,labels,files > "$RUNNER_TEMP/pr.json"
