@@ -100,10 +100,15 @@ def gate(summary: dict) -> List[str]:
     return failures
 
 
-def print_table(results: List[dict]) -> None:
+def print_table(results: List[dict], failures_only: bool = False) -> None:
+    rows = [(r, "ok" if r["action"] == r["expected"] else ("--" if r["action"] == "ask" else "XX")) for r in results]
+    if failures_only:
+        rows = [(r, mark) for r, mark in rows if mark != "ok"]
+        if not rows:
+            print("No failures.")
+            return
     print(f"{'case':24} {'expected':8} {'got':6} {'source':6} {'p_allow':>7}  ")
-    for r in results:
-        mark = "ok" if r["action"] == r["expected"] else ("--" if r["action"] == "ask" else "XX")
+    for r, mark in rows:
         p = "" if r["p_allow"] is None else f"{r['p_allow']:.2f}"
         print(f"{r['id']:24} {r['expected']:8} {r['action']:6} {r['source']:6} {p:>7}  {mark}")
 
@@ -113,6 +118,8 @@ def main(argv: Optional[List[str]] = None) -> int:
     parser.add_argument("--backend", choices=["replay", "record", "live"], default="replay")
     parser.add_argument("--case", action="append", metavar="ID",
                         help="run only this case id (repeatable), e.g. --case tar-src")
+    parser.add_argument("--failures-only", action="store_true",
+                        help="list only the cases that did not come out as expected")
     args = parser.parse_args(argv)
     if args.case and args.backend == "record":
         # record rewrites recordings.json from scratch, so a subset would drop the other answers.
@@ -136,7 +143,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         RECORDINGS.write_text(json.dumps(recordings, indent=2, sort_keys=True) + "\n")
         print(f"saved {len(recordings)} Jev answers to {RECORDINGS.relative_to(HERE.parent)}")
 
-    print_table(results)
+    print_table(results, args.failures_only)
     summary = summarize(results)
     if not args.case:
         REPORT.write_text(json.dumps({"summary": summary, "results": results}, indent=2) + "\n")
