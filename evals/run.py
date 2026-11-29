@@ -118,7 +118,7 @@ def main(argv: Optional[List[str]] = None) -> int:
         parser.error("--case can't be used with --backend record")
 
     try:
-        cases = select_cases(load_cases(), args.case)
+        cases = select_cases(load_cases(CASES), args.case)
     except ValueError as e:
         parser.error(str(e))
     recordings = json.loads(RECORDINGS.read_text()) if RECORDINGS.exists() else {}
