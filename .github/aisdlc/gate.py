@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """AISDLC gate: after tests and review, decide whether a PR merges, gets fixed, or waits for a human.
 
-    merge  every rule passed
+    merge  every rule passed, and Jev agrees it's safe to merge without a human
     fix    something code can fix failed (tests, spec, bugs, style) and the PR is agent-built
-    human  anything else: a rule only a person can clear, no review result, or a human's PR that failed
+    human  anything else: a rule only a person can clear, no review result, a human's PR that failed,
+           or Jev unsure / unavailable
 
 Reads the rules from environment variables (set in pr-pipeline.yml), the review result from RESULT,
 the tests job result from TESTS_RESULT, and the PR's `gh pr view --json additions,deletions,labels,files`
@@ -15,7 +16,9 @@ import json
 import os
 import re
 import sys
-from typing import List, Tuple
+from typing import Callable, List, Optional, Tuple
+
+import jev
 
 SEVERITIES = ["none", "low", "medium", "high", "critical"]
 
@@ -61,7 +64,23 @@ def decide(review: dict, tests_passed: bool, pr: dict, cfg: dict) -> Tuple[str, 
     return ("human", blockers) if blockers else ("merge", [])
 
 
+def final_decision(review: dict, tests_passed: bool, pr: dict, cfg: dict,
+                   ask: Callable[[dict], float]) -> Tuple[str, List[str], Optional[float]]:
+    """decide(), then a Jev veto on merges. Returns (decision, reasons, Jev's probability or None)."""
+    decision, reasons = decide(review, tests_passed, pr, cfg)
+    if decision != "merge" or cfg["jev_merge_min"] is None:
+        return decision, reasons, None
+    try:
+        p = ask(jev.merge_request(review, pr, tests_passed, cfg["jev_model"]))
+    except jev.JevError as e:
+        return "human", [f"Jev unavailable, so a human decides: {e}"], None
+    if p < cfg["jev_merge_min"]:
+        return "human", [f"Jev p(safe to merge without a human) = {p:.2f} (min {cfg['jev_merge_min']})"], p
+    return "merge", [], p
+
+
 def config_from_env() -> dict:
+    jev_min = os.environ.get("JEV_MERGE_MIN", "")
     return {
         "min_confidence": float(os.environ["MIN_CONFIDENCE"]),
         "max_severity": os.environ["MAX_SEVERITY"],
@@ -69,6 +88,8 @@ def config_from_env() -> dict:
         "max_changed_lines": int(os.environ["MAX_CHANGED_LINES"]),
         "protected_paths": os.environ["PROTECTED_PATHS"],
         "agent_label": os.environ.get("AGENT_LABEL", "agent"),
+        "jev_merge_min": float(jev_min) if jev_min else None,  # empty turns the Jev veto off
+        "jev_model": jev.default_model(),
     }
 
 
@@ -78,13 +99,14 @@ def main() -> int:
     with open(sys.argv[1]) as f:
         pr = json.load(f)
 
-    decision, reasons = decide(review, tests_passed, pr, config_from_env())
+    decision, reasons, p = final_decision(review, tests_passed, pr, config_from_env(), jev.ask)
     text = "\n".join(f"- {r}" for r in reasons)
-    print(f"decision: {decision}\n{text}")
+    print(f"decision: {decision}" + ("" if p is None else f" (Jev p={p:.2f})") + f"\n{text}")
 
     if "GITHUB_OUTPUT" in os.environ:
         with open(os.environ["GITHUB_OUTPUT"], "a") as out:
-            out.write(f"decision={decision}\nreasons<<AISDLC_EOF\n{text}\nAISDLC_EOF\n")
+            out.write(f"decision={decision}\njev_p={'' if p is None else f'{p:.2f}'}\n"
+                      f"reasons<<AISDLC_EOF\n{text}\nAISDLC_EOF\n")
     return 0
 
 

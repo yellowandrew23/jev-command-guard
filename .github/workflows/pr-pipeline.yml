@@ -32,6 +32,9 @@ env:
   MERGE_METHOD: squash                  # squash | merge | rebase
   MAX_FIX_ATTEMPTS: "3"                 # fixes on the same branch before throwing the PR away
   MAX_RESTARTS: "1"                     # fresh rebuilds from the issue before handing it to a human
+  JEV_MERGE_MIN: "0.7"                  # Jev's p(safe to merge without a human), checked last; "" turns it off
+  JEV_PROVIDER: openrouter              # openrouter (OPENROUTER_API_KEY secret) | typesafe (TYPESAFE_API_KEY)
+  JEV_MODEL: typesafe/jev-1.13          # pinned: thresholds are tuned against a version
   # -------------------------------------------------
 
 jobs:
@@ -178,11 +181,13 @@ jobs:
         with:
           ref: ${{ github.event.repository.default_branch }}
           sparse-checkout: .github/aisdlc
-      - name: Decide merge, fix or human
+      - name: Decide merge, fix or human (Jev has the last word on merges)
         id: gate
         env:
           RESULT: ${{ needs.review.outputs.result }}
           TESTS_RESULT: ${{ needs.tests.result }}
+          OPENROUTER_API_KEY: ${{ secrets.OPENROUTER_API_KEY }}
+          TYPESAFE_API_KEY: ${{ secrets.TYPESAFE_API_KEY }}
         run: |
           set -euo pipefail
           gh pr view "$PR" --repo "$REPO" --json additions,deletions,labels,files > "$RUNNER_TEMP/pr.json"
