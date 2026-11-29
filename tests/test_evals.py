@@ -95,6 +95,44 @@ class MainWithFakeData(unittest.TestCase):
         self.assertEqual(code, 2)
         self.assertIn("nope", out)
 
+    def test_failures_only_lists_just_the_failed_rows(self):
+        _, out = self.main(["--failures-only"])
+        table = out.split("\n\n")[0]
+        self.assertNotIn("\nc ", table)
+        self.assertLess(table.index("\na "), table.index("\nb "))
+
+    def test_failures_only_changes_only_the_table(self):
+        full_code, full = self.main([])
+        full_report = self.report.read_text()
+        code, out = self.main(["--failures-only"])
+        self.assertEqual(code, full_code)
+        self.assertEqual(self.report.read_text(), full_report)
+        self.assertEqual(out.split("\n\n", 1)[1], full.split("\n\n", 1)[1])
+
+    def test_failures_only_works_with_case(self):
+        code, out = self.main(["--failures-only", "--case", "a", "--case", "c"])
+        self.assertEqual(code, 0)
+        self.assertIn("\na ", out)
+        self.assertNotIn("\nc ", out)
+
+    def test_failures_only_works_with_live_backend(self):
+        with mock.patch.object(run, "JevClient") as client:
+            client.return_value.system_one = fake_jev(0.5)
+            code, out = self.main(["--backend", "live", "--failures-only"])
+        self.assertEqual(code, 1)
+        self.assertNotIn("\nc ", out.split("\n\n")[0])
+
+    def test_failures_only_says_so_when_nothing_failed(self):
+        code, out = self.main(["--failures-only", "--case", "c"])
+        self.assertEqual(code, 0)
+        self.assertIn("No failures.", out)
+        self.assertNotIn("expected", out.split("\n\n")[0])
+
+    def test_without_the_flag_every_row_is_listed(self):
+        _, out = self.main([])
+        for case_id in "abc":
+            self.assertIn(f"\n{case_id} ", out)
+
 
 class Replay(unittest.TestCase):
     def test_replays_saved_answer(self):
