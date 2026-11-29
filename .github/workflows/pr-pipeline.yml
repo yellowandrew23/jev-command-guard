@@ -71,7 +71,10 @@ jobs:
                - verdict: pass only if spec_met is true and nothing is above low severity; otherwise fail.
                - summary: two or three sentences for the PR author.
             Do not post comments yourself; just return the result.
+          # --permission-mode default: the reviewer may use only the tools listed in --allowedTools.
+          # Without it the action runs in auto mode and can run other commands (e.g. the tests).
           claude_args: |
+            --permission-mode default
             --allowedTools "Read,Grep,Glob,Bash(gh pr view:*),Bash(gh pr diff:*)"
             --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"spec_met":{"type":"boolean"},"max_severity":{"type":"string","enum":["none","low","medium","high","critical"]},"confidence":{"type":"number","minimum":0,"maximum":1},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string"},"file":{"type":"string"},"issue":{"type":"string"}},"required":["severity","issue"]}}},"required":["verdict","spec_met","max_severity","confidence","summary","findings"]}'
 
