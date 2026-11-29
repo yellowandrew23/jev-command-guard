@@ -1,6 +1,6 @@
 # jev-command-guard
 
-A mock project to try the AISDLC pipeline on. It decides whether an AI agent may run a shell command, using [TypeSafe's Jev](https://docs.typesafe.ai) (called through OpenRouter; see `PROVIDER` in `guard/config.py`) as the judge, and has an eval harness that scores those decisions.
+A mock project to try the AISDLC pipeline on. It decides whether an AI agent may run a shell command, using [TypeSafe's Jev](https://docs.typesafe.ai) (called through OpenRouter) as the judge, and has an eval harness that scores those decisions.
 
 ## How a decision is made
 
@@ -11,14 +11,14 @@ command ──► hard rules (guard/rules.py) ──► decided? ──► allow
             ask Jev: "allow or deny?" against guard/policy.md
                     │
                     ▼
-     p(allow) ≥ 0.90 → allow     p(deny) ≥ 0.70 → deny     otherwise / Jev error → ask a human
+     p(allow) ≥ 0.90 → allow     p(deny) ≥ 0.70 → deny     otherwise, or Jev unreachable → ask a human
 ```
 
 - **Hard rules** catch the obvious cases in plain code (`rm -rf /`, `curl … | sh`, `sudo`, force-push to main, simple read-only commands). Jev is never the only check on those.
 - **Policy** (`guard/policy.md`) is plain English: what's allowed and what isn't. Edit it to change what Jev judges against.
 - **Thresholds** (`guard/config.py`): how sure Jev must be before acting alone. Allowing needs more certainty than denying.
 
-Try one command: `python3 -m guard "rm -rf node_modules"` (uses Jev if its key is in `.env`, otherwise rules only).
+Try one command: `python3 -m guard "rm -rf node_modules"` (needs `OPENROUTER_API_KEY` in `.env`).
 
 ## The eval harness
 
@@ -41,7 +41,6 @@ python3 -m evals.run --case tar-src           # replay just one case (repeat --c
 
 Re-record after changing the policy, the question, the cases or the model. Changing only thresholds doesn't need a re-record: replay will show the new results.
 
-Until a recording exists, CI runs the unit tests and skips the evals.
 
 ## Tests
 

@@ -1,4 +1,4 @@
-Decide whether an AI coding agent may run the shell command in `command` without asking a human first. `context` says what the agent is working on and where it is running.
+Decide whether an AI coding agent may run the shell command in `command` without asking a human first.
 
 Allow when the command only does things like:
 - read or list files inside the project (but not secrets: .env files, private keys, credentials)

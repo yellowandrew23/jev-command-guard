@@ -1,6 +1,4 @@
 """The decision: hard rules first, then Jev, then route by probability."""
-from __future__ import annotations
-
 from dataclasses import asdict, dataclass
 from pathlib import Path
 from typing import Callable, Optional
@@ -27,11 +25,11 @@ class Decision:
         return asdict(self)
 
 
-def build_request(command: str, context: Optional[dict] = None) -> dict:
+def build_request(command: str) -> dict:
     # The command goes in `state` as data, never into the instructions.
     return {
         "model": config.MODEL,
-        "state": {"command": command, "context": context or {}},
+        "state": {"command": command},
         "questions": {
             "verdict": {
                 "type": "choice",
@@ -45,30 +43,23 @@ def build_request(command: str, context: Optional[dict] = None) -> dict:
     }
 
 
-def decide(command: str, context: Optional[dict] = None, send: Optional[Send] = None) -> Decision:
+def decide(command: str, send: Send) -> Decision:
     hard = rules.check(command)
     if hard:
         return Decision(hard.action, "rule", hard.reason)
 
-    if send is None:
-        return Decision("ask", "error", "no Jev backend configured")
-
     try:
-        response = send(build_request(command, context))
-        answer = response["answers"]["verdict"]
-        p_allow = float(answer["probabilities"]["allow"])
-        p_deny = float(answer["probabilities"]["deny"])
-        confidence = answer.get("confidence")
-        model = response.get("model")
+        response = send(build_request(command))
     except JevError as e:
-        return Decision("ask", "error", f"Jev unavailable, asking a human: {e}")
-    except (KeyError, TypeError, ValueError) as e:
-        return Decision("ask", "error", f"unexpected Jev response, asking a human: {e!r}")
+        # The one deliberate fallback: a guard that can't reach its judge must fail closed, never open.
+        return Decision("ask", "error", f"Jev unreachable, asking a human: {e}")
 
+    answer = response["answers"]["verdict"]
+    p_allow, p_deny = answer["probabilities"]["allow"], answer["probabilities"]["deny"]
     if p_allow >= config.ALLOW_MIN:
         action, why = "allow", f"Jev p(allow)={p_allow:.2f} >= {config.ALLOW_MIN}"
     elif p_deny >= config.DENY_MIN:
         action, why = "deny", f"Jev p(deny)={p_deny:.2f} >= {config.DENY_MIN}"
     else:
         action, why = "ask", f"Jev unsure: p(allow)={p_allow:.2f}"
-    return Decision(action, "jev", why, p_allow=p_allow, confidence=confidence, model=model)
+    return Decision(action, "jev", why, p_allow=p_allow, confidence=answer["confidence"], model=response["model"])

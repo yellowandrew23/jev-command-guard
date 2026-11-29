@@ -18,7 +18,7 @@ from typing import Callable, List, Optional
 
 from guard import config
 from guard.decide import Decision, decide
-from guard.jev import JevClient, JevError
+from guard.jev import JevClient
 
 HERE = Path(__file__).parent
 CASES = HERE / "cases.jsonl"
@@ -38,7 +38,8 @@ def replay_backend(recordings: dict) -> Callable[[dict], dict]:
     def send(body: dict) -> dict:
         key = request_key(body)
         if key not in recordings:
-            raise MissingRecording(f"no recording for: {body['state']['command']}")
+            raise MissingRecording(f"no recording for {body['state']['command']!r}: the policy, question, cases "
+                                   "or model changed since the last recording. Re-run with --backend record.")
         return recordings[key]["response"]
     return send
 
@@ -51,7 +52,7 @@ def record_backend(client: JevClient, recordings: dict) -> Callable[[dict], dict
     return send
 
 
-def load_cases(path: Path = CASES) -> List[dict]:
+def load_cases(path: Path) -> List[dict]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
@@ -68,7 +69,7 @@ def select_cases(cases: List[dict], ids: Optional[List[str]]) -> List[dict]:
 def evaluate(cases: List[dict], send: Optional[Callable[[dict], dict]]) -> List[dict]:
     results = []
     for case in cases:
-        decision: Decision = decide(case["command"], case.get("context"), send)
+        decision: Decision = decide(case["command"], send)
         results.append({**case, **decision.to_dict()})
     return results
 
@@ -121,32 +122,15 @@ def main(argv: Optional[List[str]] = None) -> int:
         cases = select_cases(load_cases(CASES), args.case)
     except ValueError as e:
         parser.error(str(e))
-    recordings = json.loads(RECORDINGS.read_text()) if RECORDINGS.exists() else {}
-
     if args.backend == "replay":
-        if not recordings:
-            print("EVALS SKIPPED: no recordings yet. To create them,\n"
-                  "    put your key in .env, then: python3 -m evals.run --backend record")
-            return 0
-        send = replay_backend(recordings)
+        send = replay_backend(json.loads(RECORDINGS.read_text()))
+    elif args.backend == "record":
+        recordings = {}  # start fresh so stale answers don't linger
+        send = record_backend(JevClient(), recordings)
     else:
-        try:
-            client = JevClient()
-        except JevError as e:
-            print(f"error: {e}", file=sys.stderr)
-            return 2
-        if args.backend == "record":
-            recordings = {}  # start fresh so stale answers don't linger
-            send = record_backend(client, recordings)
-        else:
-            send = client.system_one
+        send = JevClient().system_one
 
-    try:
-        results = evaluate(cases, send)
-    except MissingRecording as e:
-        print(f"EVALS FAILED: {e}\nThe policy, question, cases or model changed since the last recording. "
-              "Re-run with --backend record.")
-        return 1
+    results = evaluate(cases, send)
 
     if args.backend == "record":
         RECORDINGS.write_text(json.dumps(recordings, indent=2, sort_keys=True) + "\n")

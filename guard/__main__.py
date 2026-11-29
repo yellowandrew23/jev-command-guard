@@ -1,23 +1,16 @@
-"""Try one command: python3 -m guard "rm -rf build"
-
-Uses Jev when its key is in .env; otherwise only the hard rules decide.
-"""
+"""Try one command: python3 -m guard "rm -rf build"  (needs OPENROUTER_API_KEY in .env)"""
 import json
 import sys
 
 from guard.decide import decide
-from guard.jev import JevClient, JevError
+from guard.jev import JevClient
 
 
 def main() -> int:
     if len(sys.argv) != 2:
         print(__doc__.strip(), file=sys.stderr)
         return 2
-    try:
-        send = JevClient().system_one
-    except JevError:
-        send = None
-    print(json.dumps(decide(sys.argv[1], send=send).to_dict(), indent=2))
+    print(json.dumps(decide(sys.argv[1], JevClient().system_one).to_dict(), indent=2))
     return 0
 
 
