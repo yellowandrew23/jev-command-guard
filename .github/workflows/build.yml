@@ -1,0 +1,112 @@
+# AISDLC build agent: turns an issue with a spec into a PR, then starts the PR pipeline on it.
+#
+# Starts when someone with triage/write access adds the "agent-ready" label to an issue, or when the
+# fix job throws a failed PR away and asks for a fresh build of the same issue (workflow_dispatch).
+# Labels: agent-ready → agent-working while building → the issue closes when its PR merges.
+
+name: Build from issue
+
+on:
+  issues:
+    types: [labeled]
+  workflow_dispatch:
+    inputs:
+      issue:
+        description: "Issue number"
+        required: true
+
+# One build at a time, so builds don't compete for your Claude usage.
+concurrency:
+  group: aisdlc-build
+  cancel-in-progress: false
+
+env:
+  TEST_COMMAND: python3 scripts/test.py # how this repo runs its tests
+
+jobs:
+  build:
+    if: github.event_name == 'workflow_dispatch' || github.event.label.name == 'agent-ready'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+      actions: write
+      id-token: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      ISSUE: ${{ github.event.issue.number || inputs.issue }}
+    steps:
+      - name: Claim the issue
+        id: claim
+        run: |
+          set -euo pipefail
+          info=$(gh issue view "$ISSUE" --repo "$REPO" --json title,body,comments)
+          body=$(jq -r .body <<<"$info")
+          if ! grep -q '^## Spec' <<<"$body" || ! grep -q '^## Acceptance criteria' <<<"$body"; then
+            gh issue edit "$ISSUE" --repo "$REPO" --remove-label agent-ready
+            gh issue comment "$ISSUE" --repo "$REPO" --body "The build agent needs \`## Spec\` and \`## Acceptance criteria\` sections (use the Agent task template or the write-spec skill). Add \`agent-ready\` again once they're there."
+            exit 1
+          fi
+
+          restarts=$(jq '[.comments[] | select(.body | contains("<!-- aisdlc:restart -->"))] | length' <<<"$info")
+          gh issue edit "$ISSUE" --repo "$REPO" --remove-label agent-ready --add-label agent-working
+          {
+            echo "try=$((restarts + 1))"
+            echo "branch=agent/issue-$ISSUE-try-$((restarts + 1))"
+            echo "lessons<<AISDLC_EOF"
+            jq -r '[.comments[] | select(.body | contains("<!-- aisdlc:restart -->")) | .body] | join("\n\n")' <<<"$info"
+            echo "AISDLC_EOF"
+          } >> "$GITHUB_OUTPUT"
+
+      - uses: actions/checkout@v6
+
+      - name: Claude builds it
+        id: claude
+        uses: anthropics/claude-code-action@v1
+        with:
+          claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
+          allowed_bots: "github-actions[bot]"   # the fix job asks for rebuilds
+          prompt: |
+            You are implementing GitHub issue #${{ env.ISSUE }} in ${{ github.repository }}. The default branch is checked out.
+
+            1. Run `gh issue view ${{ env.ISSUE }}` and read its Spec, Acceptance criteria and Out of scope.
+            2. Read CLAUDE.md. Write all code by following .claude/skills/dev-style/SKILL.md.
+            3. Make the smallest change that meets every acceptance criterion, with unit tests for them.
+            4. Run `${{ env.TEST_COMMAND }}` and keep fixing until it passes.
+            Rules: don't modify .github/ or .claude/. Don't commit, push or open a PR: the workflow does that.
+
+            This is build attempt ${{ steps.claim.outputs.try }}. Earlier attempts were thrown away after failing
+            review. Start from scratch, but avoid what sank them (empty on the first attempt):
+            ${{ steps.claim.outputs.lessons }}
+
+            Return a short imperative PR title and a two-sentence summary of what you changed.
+          claude_args: |
+            --permission-mode default
+            --allowedTools "Read,Edit,Write,Grep,Glob,Bash(gh issue view:*),Bash(git diff:*),Bash(${{ env.TEST_COMMAND }})"
+            --json-schema '{"type":"object","properties":{"pr_title":{"type":"string"},"summary":{"type":"string"}},"required":["pr_title","summary"]}'
+
+      - name: Commit, push, open the PR, start the pipeline
+        env:
+          RESULT: ${{ steps.claude.outputs.structured_output }}
+          BRANCH: ${{ steps.claim.outputs.branch }}
+          TRY: ${{ steps.claim.outputs.try }}
+        run: |
+          set -euo pipefail
+          title=$(jq -r .pr_title <<<"$RESULT")
+          summary=$(jq -r .summary <<<"$RESULT")
+
+          git switch -q -c "$BRANCH"
+          git add -A
+          git reset -q -- .github .claude   # agents never change the pipeline or its skills
+          git -c user.name="aisdlc[bot]" -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+            commit -q -m "$title" -m "Closes #$ISSUE"
+          git push -q origin "$BRANCH"
+
+          spec=$(gh issue view "$ISSUE" --repo "$REPO" --json body -q .body)
+          printf 'Closes #%s\n\n%s\n\n---\n**Built by AISDLC** (attempt %s). %s\n' "$ISSUE" "$spec" "$TRY" "$summary" > "$RUNNER_TEMP/body.md"
+          gh pr create --repo "$REPO" --head "$BRANCH" --title "$title" --body-file "$RUNNER_TEMP/body.md" --label agent
+          pr=$(gh pr view "$BRANCH" --repo "$REPO" --json number -q .number)
+          gh workflow run pr-pipeline.yml --repo "$REPO" -f pr="$pr"
+          gh issue comment "$ISSUE" --repo "$REPO" --body "Opened #$pr (attempt $TRY). The PR pipeline is reviewing it."
