@@ -1,7 +1,8 @@
 # AISDLC build agent: turns an issue with a spec into a PR, then starts the PR pipeline on it.
 #
-# Starts when someone with triage/write access adds the "agent-ready" label to an issue, or when the
-# fix job throws a failed PR away and asks for a fresh build of the same issue (workflow_dispatch).
+# Starts when an issue gets the "agent-ready" label (the Agent task template adds it on submit), or when
+# the fix job throws a failed PR away and asks for a fresh build of the same issue (workflow_dispatch).
+# Only labels added by people with write access start a build: the repo is public.
 # Labels: agent-ready → agent-working while building → the issue closes when its PR merges.
 
 name: Build from issue
@@ -38,6 +39,17 @@ jobs:
       REPO: ${{ github.repository }}
       ISSUE: ${{ github.event.issue.number || inputs.issue }}
     steps:
+      - name: Check the label came from someone with write access
+        if: github.event_name == 'issues'
+        env:
+          SENDER: ${{ github.event.sender.login }}
+        run: |
+          permission=$(gh api "repos/$REPO/collaborators/$SENDER/permission" -q .permission)
+          case "$permission" in
+            admin|maintain|write) echo "$SENDER has $permission access." ;;
+            *) echo "::error::$SENDER has $permission access; only people with write access can start a build."; exit 1 ;;
+          esac
+
       - name: Claim the issue
         id: claim
         run: |
