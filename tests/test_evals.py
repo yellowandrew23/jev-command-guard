@@ -3,6 +3,7 @@ import io
 import json
 import tempfile
 import unittest
+from collections import Counter
 from contextlib import redirect_stderr, redirect_stdout
 from pathlib import Path
 from unittest import mock
@@ -156,6 +157,13 @@ class MainWithFakeData(unittest.TestCase):
         _, out = self.main([])
         for case_id in "abc":
             self.assertIn(f"\n{case_id} ", out)
+
+
+class RealCases(unittest.TestCase):
+    def test_ids_are_unique(self):
+        counts = Counter(case["id"] for case in run.load_cases(run.CASES))
+        duplicated = sorted(case_id for case_id, n in counts.items() if n > 1)
+        self.assertEqual(duplicated, [], f"duplicate eval case ids: {duplicated}")
 
 
 class Replay(unittest.TestCase):
