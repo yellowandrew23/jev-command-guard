@@ -54,7 +54,18 @@ jobs:
         id: claim
         run: |
           set -euo pipefail
-          info=$(gh issue view "$ISSUE" --repo "$REPO" --json title,body,comments)
+          info=$(gh issue view "$ISSUE" --repo "$REPO" --json state,body,comments)
+          restarts=$(jq '[.comments[] | select(.body | contains("<!-- aisdlc:restart -->"))] | length' <<<"$info")
+          branch="agent/issue-$ISSUE-try-$((restarts + 1))"
+
+          # An issue can be sent twice (opened and labelled at once). Build each attempt only once.
+          built=$(gh api "repos/$REPO/git/matching-refs/heads/$branch" -q "[.[] | select(.ref == \"refs/heads/$branch\")] | length")
+          if [ "$(jq -r .state <<<"$info")" = CLOSED ] || [ "$built" != 0 ]; then
+            echo "Issue #$ISSUE is closed or $branch already exists: already built."
+            echo "skip=true" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+
           body=$(jq -r .body <<<"$info")
           if ! grep -q '^## Spec' <<<"$body" || ! grep -q '^## Acceptance criteria' <<<"$body"; then
             gh issue edit "$ISSUE" --repo "$REPO" --remove-label agent-ready
@@ -62,20 +73,22 @@ jobs:
             exit 1
           fi
 
-          restarts=$(jq '[.comments[] | select(.body | contains("<!-- aisdlc:restart -->"))] | length' <<<"$info")
           gh issue edit "$ISSUE" --repo "$REPO" --remove-label agent-ready --add-label agent-working
           {
+            echo "skip=false"
             echo "try=$((restarts + 1))"
-            echo "branch=agent/issue-$ISSUE-try-$((restarts + 1))"
+            echo "branch=$branch"
             echo "lessons<<AISDLC_EOF"
             jq -r '[.comments[] | select(.body | contains("<!-- aisdlc:restart -->")) | .body] | join("\n\n")' <<<"$info"
             echo "AISDLC_EOF"
           } >> "$GITHUB_OUTPUT"
 
       - uses: actions/checkout@v6
+        if: steps.claim.outputs.skip == 'false'
 
       - name: Claude builds it
         id: claude
+        if: steps.claim.outputs.skip == 'false'
         uses: anthropics/claude-code-action@v1
         with:
           claude_code_oauth_token: ${{ secrets.CLAUDE_CODE_OAUTH_TOKEN }}
@@ -100,6 +113,7 @@ jobs:
             --json-schema '{"type":"object","properties":{"pr_title":{"type":"string"},"summary":{"type":"string"}},"required":["pr_title","summary"]}'
 
       - name: Commit, push, open the PR, start the pipeline
+        if: steps.claim.outputs.skip == 'false'
         env:
           RESULT: ${{ steps.claude.outputs.structured_output }}
           BRANCH: ${{ steps.claim.outputs.branch }}
