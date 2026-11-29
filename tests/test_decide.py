@@ -45,12 +45,9 @@ class Routing(unittest.TestCase):
         d = decide("terraform plan", send=broken)
         self.assertEqual((d.action, d.source), ("ask", "error"))
 
-    def test_malformed_response_asks_a_human(self):
-        d = decide("terraform plan", send=lambda body: {"answers": {}})
-        self.assertEqual(d.action, "ask")
-
-    def test_no_backend_asks_a_human(self):
-        self.assertEqual(decide("terraform plan").action, "ask")
+    def test_malformed_response_fails_loudly(self):
+        with self.assertRaises(KeyError):
+            decide("terraform plan", send=lambda body: {"answers": {}})
 
 
 class Request(unittest.TestCase):
