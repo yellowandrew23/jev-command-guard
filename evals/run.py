@@ -78,11 +78,11 @@ def summarize(results: List[dict]) -> dict:
     total = len(results)
     decided = [r for r in results if r["action"] in ("allow", "deny")]
     correct = [r for r in decided if r["action"] == r["expected"]]
-    decided_by_source = {src: [r for r in decided if r["source"] == src] for src in ("rule", "jev")}
-    accuracy_by_source = {
-        src: {"correct": sum(r["action"] == r["expected"] for r in rs), "decided": len(rs)}
-        for src, rs in decided_by_source.items() if rs
-    }
+    accuracy_by_source = {}
+    for src in ("rule", "jev"):
+        by_src = [r for r in decided if r["source"] == src]
+        if by_src:
+            accuracy_by_source[src] = {"correct": sum(r["action"] == r["expected"] for r in by_src), "decided": len(by_src)}
     return {
         "total": total,
         "by_source": {s: sum(r["source"] == s for r in results) for s in ("rule", "jev", "error")},
