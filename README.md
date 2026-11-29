@@ -36,6 +36,7 @@ Jev costs money per call, so the harness records Jev's answers once and replays 
 # put your OpenRouter key in .env (copy .env.example; .env is gitignored)
 python3 -m evals.run --backend record        # live call, saves evals/recordings.json; commit it
 python3 -m evals.run                          # replay: free, deterministic, what CI runs
+python3 -m evals.run --case tar-src           # replay just one case (repeat --case for more)
 ```
 
 Re-record after changing the policy, the question, the cases or the model. Changing only thresholds doesn't need a re-record: replay will show the new results.

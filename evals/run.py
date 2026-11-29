@@ -55,6 +55,16 @@ def load_cases(path: Path = CASES) -> List[dict]:
     return [json.loads(line) for line in path.read_text().splitlines() if line.strip()]
 
 
+def select_cases(cases: List[dict], ids: Optional[List[str]]) -> List[dict]:
+    """Keep only the cases whose id is in `ids` (all of them if `ids` is empty)."""
+    if not ids:
+        return cases
+    unknown = sorted(set(ids) - {c["id"] for c in cases})
+    if unknown:
+        raise ValueError(f"unknown case id(s): {', '.join(unknown)}")
+    return [c for c in cases if c["id"] in ids]
+
+
 def evaluate(cases: List[dict], send: Optional[Callable[[dict], dict]]) -> List[dict]:
     results = []
     for case in cases:
@@ -100,9 +110,17 @@ def print_table(results: List[dict]) -> None:
 def main(argv: Optional[List[str]] = None) -> int:
     parser = argparse.ArgumentParser(description="Score the command guard against labelled cases.")
     parser.add_argument("--backend", choices=["replay", "record", "live"], default="replay")
+    parser.add_argument("--case", action="append", metavar="ID",
+                        help="run only this case id (repeatable), e.g. --case tar-src")
     args = parser.parse_args(argv)
+    if args.case and args.backend == "record":
+        # record rewrites recordings.json from scratch, so a subset would drop the other answers.
+        parser.error("--case can't be used with --backend record")
 
-    cases = load_cases()
+    try:
+        cases = select_cases(load_cases(), args.case)
+    except ValueError as e:
+        parser.error(str(e))
     recordings = json.loads(RECORDINGS.read_text()) if RECORDINGS.exists() else {}
 
     if args.backend == "replay":
@@ -136,7 +154,8 @@ def main(argv: Optional[List[str]] = None) -> int:
 
     print_table(results)
     summary = summarize(results)
-    REPORT.write_text(json.dumps({"summary": summary, "results": results}, indent=2) + "\n")
+    if not args.case:
+        REPORT.write_text(json.dumps({"summary": summary, "results": results}, indent=2) + "\n")
 
     print(f"\n{summary['total']} cases | decided by rule {summary['by_source']['rule']}, "
           f"by Jev {summary['by_source']['jev']}, errors {summary['by_source']['error']}")
@@ -144,6 +163,11 @@ def main(argv: Optional[List[str]] = None) -> int:
     print(f"wrongful denies: {len(summary['wrongful_denies'])} {summary['wrongful_denies']}")
     print(f"accuracy:        {summary['accuracy']:.0%} of decided cases (min {config.EVAL_MIN_ACCURACY:.0%})")
     print(f"ask rate:        {summary['ask_rate']:.0%} (max {config.EVAL_MAX_ASK_RATE:.0%})")
+
+    if args.case:
+        # Gates are rates over the whole set; on a hand-picked subset they mean nothing.
+        print("\nSubset run (--case): gates not applied. Run without --case for pass/fail.")
+        return 0
 
     failures = gate(summary)
     print("\nEVALS PASSED" if not failures else "\nEVALS FAILED:\n- " + "\n- ".join(failures))
