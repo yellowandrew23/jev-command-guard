@@ -18,8 +18,10 @@ on:
         description: "PR number"
         required: true
 
+# A new push to a PR cancels its stale run. Dispatched runs each get their own group: they're started by
+# the run before them (build or fix), which must not be cancelled by the run it starts.
 concurrency:
-  group: pr-pipeline-${{ github.event.pull_request.number || inputs.pr }}
+  group: pr-pipeline-${{ github.event.pull_request.number || github.run_id }}
   cancel-in-progress: true
 
 env:
@@ -90,7 +92,29 @@ jobs:
       - uses: actions/checkout@v6
         with:
           ref: ${{ needs.context.outputs.head_sha }}
-          fetch-depth: 1
+          fetch-depth: 0   # re-reviews diff against the commit the last review saw
+
+      # Each review comment carries its result and commit. A re-review gets them, so it checks what it asked
+      # for instead of starting from scratch and finding a different nit every round.
+      - name: Find the previous review
+        id: previous
+        env:
+          GH_TOKEN: ${{ github.token }}
+          REPO: ${{ github.repository }}
+          PR: ${{ needs.context.outputs.pr }}
+        run: |
+          set -euo pipefail
+          # "<sha> <base64 result>" of the latest review, or nothing on the first review.
+          previous=$(gh pr view "$PR" --repo "$REPO" --json comments -q '
+            [.comments[].body | capture("<!-- aisdlc:review (?<sha>[0-9a-f]{40}) (?<data>[A-Za-z0-9+/=]+) -->")]
+            | if length == 0 then "" else (last | .sha + " " + .data) end')
+          {
+            echo "sha=${previous% *}"
+            echo "result<<AISDLC_EOF"
+            base64 -d <<<"${previous#* }"
+            echo
+            echo "AISDLC_EOF"
+          } >> "$GITHUB_OUTPUT"
 
       - name: Claude reviews the PR against its spec and STYLE.md
         id: claude
@@ -115,17 +139,26 @@ jobs:
                  Be strict. Unclear specs, untested logic or risky areas lower it.
                - verdict: pass only if spec_met is true and nothing is above low severity; otherwise fail.
             4. Judge style: follow .claude/skills/style-review/SKILL.md to give style_score (0-10) and slop_findings.
+               If there is a previous review below, this is a re-review after changes: for style, list only
+               (a) the previous slop_findings that are still not fixed, and (b) new slop in lines changed since
+               commit ${{ steps.previous.outputs.sha }} (`git diff ${{ steps.previous.outputs.sha }} HEAD`).
+               Code the previous review already saw and didn't flag is accepted; don't raise new nits on it.
+               Score the code as those findings leave it.
             5. summary: two or three sentences for the PR author.
+
+            Previous review (empty on the first review):
+            ${{ steps.previous.outputs.result }}
             Do not post comments yourself; just return the result.
           # --permission-mode default: the reviewer may use only the tools listed in --allowedTools.
           claude_args: |
             --permission-mode default
-            --allowedTools "Read,Grep,Glob,Bash(gh pr view:*),Bash(gh pr diff:*)"
+            --allowedTools "Read,Grep,Glob,Bash(gh pr view:*),Bash(gh pr diff:*),Bash(git diff:*)"
             --json-schema '{"type":"object","properties":{"verdict":{"type":"string","enum":["pass","fail"]},"spec_met":{"type":"boolean"},"max_severity":{"type":"string","enum":["none","low","medium","high","critical"]},"confidence":{"type":"number","minimum":0,"maximum":1},"style_score":{"type":"integer","minimum":0,"maximum":10},"summary":{"type":"string"},"findings":{"type":"array","items":{"type":"object","properties":{"severity":{"type":"string"},"file":{"type":"string"},"issue":{"type":"string"}},"required":["severity","file","issue"]}},"slop_findings":{"type":"array","items":{"type":"object","properties":{"file":{"type":"string"},"issue":{"type":"string"},"suggestion":{"type":"string"}},"required":["file","issue","suggestion"]}}},"required":["verdict","spec_met","max_severity","confidence","style_score","summary","findings","slop_findings"]}'
 
       - name: Post review summary
         env:
           RESULT: ${{ steps.claude.outputs.structured_output }}
+          HEAD_SHA: ${{ needs.context.outputs.head_sha }}
           GH_TOKEN: ${{ github.token }}
           PR: ${{ needs.context.outputs.pr }}
           REPO: ${{ github.repository }}
@@ -140,7 +173,8 @@ jobs:
             (if (.slop_findings | length) > 0 then
               "\n\n**Slop**\n" + (.slop_findings | map("- \(.file): \(.issue) → \(.suggestion)") | join("\n"))
             else "" end)' <<<"$RESULT")
-          gh pr comment "$PR" --repo "$REPO" --body "$body"
+          marker="<!-- aisdlc:review $HEAD_SHA $(base64 -w0 <<<"$RESULT") -->"
+          gh pr comment "$PR" --repo "$REPO" --body "$(printf '%s\n\n%s' "$body" "$marker")"
 
       - name: Fail if Claude found problems
         env:
