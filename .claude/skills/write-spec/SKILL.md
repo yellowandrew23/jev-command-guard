@@ -1,6 +1,6 @@
 ---
 name: write-spec
-description: Turn a feature idea into a GitHub issue in the AISDLC spec format (Spec, Acceptance criteria, Out of scope) so the build agent can pick it up. Use when the user describes a feature, bug or change they want built, or says "make an issue / spec for ...".
+description: Turn a feature idea into a GitHub issue in the AISDLC spec format (Spec, Acceptance criteria, Out of scope) so the build agent can pick it up. The spec agent in CI follows steps 2-4 of this skill too. Use when the user describes a feature, bug or change they want built, or says "make an issue / spec for ...".
 ---
 
 # Write a spec issue
@@ -46,7 +46,7 @@ The title is short and imperative: `Add --case filter to eval runner`.
 Show the user the title and body. Once they approve, create the issue:
 
 ```sh
-gh issue create --repo OWNER/REPO --title "..." --body-file /tmp/spec.md --label agent-ready
+gh issue create --repo OWNER/REPO --title "..." --body-file /tmp/spec.md
 ```
 
-The `agent-ready` label starts the build agent straight away.
+Opening the issue starts the agents: the spec agent sees it's already a spec and starts the build straight away. Don't add labels; `agent-ready` would start a second build.

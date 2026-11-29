@@ -1,7 +1,7 @@
 # AISDLC build agent: turns an issue with a spec into a PR, then starts the PR pipeline on it.
 #
-# Starts when an issue gets the "agent-ready" label (the Agent task template adds it on submit), or when
-# the fix job throws a failed PR away and asks for a fresh build of the same issue (workflow_dispatch).
+# Started by the spec agent for every new issue (workflow_dispatch), by the fix job to rebuild an issue
+# from scratch (workflow_dispatch), or by adding the "agent-ready" label to retry an existing issue.
 # Only labels added by people with write access start a build: the repo is public.
 # Labels: agent-ready → agent-working while building → the issue closes when its PR merges.
 

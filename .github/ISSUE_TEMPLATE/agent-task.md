@@ -1,8 +1,8 @@
 ---
 name: Agent task
-about: A spec the build agent implements as soon as you submit it.
+about: A spec the build agent implements as soon as you submit it. (Any new issue works; this one skips the spec agent.)
 title: ""
-labels: ["agent-ready"]
+labels: []
 ---
 
 ## Spec
