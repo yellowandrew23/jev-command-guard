@@ -196,14 +196,24 @@ jobs:
     permissions:
       contents: write
       pull-requests: write
+      issues: write
+    env:
+      GH_TOKEN: ${{ github.token }}
+      REPO: ${{ github.repository }}
+      PR: ${{ needs.context.outputs.pr }}
     steps:
       - name: Merge exactly the commit that was reviewed
         env:
-          GH_TOKEN: ${{ github.token }}
-          REPO: ${{ github.repository }}
-          PR: ${{ needs.context.outputs.pr }}
           HEAD_SHA: ${{ needs.context.outputs.head_sha }}
         run: gh pr merge "$PR" --repo "$REPO" --"$MERGE_METHOD" --delete-branch --match-head-commit "$HEAD_SHA"
+      # GitHub doesn't auto-close "Closes #N" issues when the workflow token merges, so close them here.
+      - name: Close the issues it fixes
+        run: |
+          set -euo pipefail
+          for issue in $(gh pr view "$PR" --repo "$REPO" --json closingIssuesReferences -q '.closingIssuesReferences[].number'); do
+            gh issue edit "$issue" --repo "$REPO" --remove-label agent-working
+            gh issue close "$issue" --repo "$REPO" --comment "Done in #$PR."
+          done
 
   fix:
     needs: [context, review, gate]
